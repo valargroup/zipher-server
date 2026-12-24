@@ -287,6 +287,15 @@ pub const KEYS: &[Key] = &[
          Mainnet, where NU8 activates at 3,685,000.",
     ),
     key(
+        "zakura_pq_shield_fees",
+        Sending,
+        Expert,
+        Some("false"),
+        "",
+        "Use Zakura v1.10.3+ fees when sweeping at least two PQ transparent coins into this wallet's Ironwood pool. \
+         Enable only if the relay path accepts the lower fee.",
+    ),
+    key(
         "note_pool_target",
         Sending,
         Common,

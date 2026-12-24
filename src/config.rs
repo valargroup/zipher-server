@@ -141,6 +141,9 @@ pub struct FileConfig {
     pub pq_profile: Option<String>,
     /// Unfunded Bonsai addresses in a row a restore checks (default 20).
     pub pq_gap_limit: Option<u32>,
+    /// Use Zakura's lower fee for batched internal PQ transparent shields.
+    #[serde(default)]
+    pub zakura_pq_shield_fees: bool,
     /// Ready-note pool: keep up to this many spendable shielded notes by
     /// splitting change (1 to 100; default 1, no splitting). Back-to-back
     /// withdrawals then each spend their own note instead of waiting for the
@@ -248,6 +251,7 @@ pub struct Config {
     pub nu8_height: Option<u32>,
     pub pq_profile: zakura_pq_keys::PqProfile,
     pub pq_gap_limit: u32,
+    pub zakura_pq_shield_fees: bool,
     /// Ready-note pool target and minimum note value (zatoshis).
     pub note_pool: (usize, u64),
     pub notify: crate::notify::NotifyConfig,
@@ -654,6 +658,7 @@ impl Config {
                 ),
                 (h, _) => h,
             },
+            zakura_pq_shield_fees: file.zakura_pq_shield_fees,
             pq_gap_limit: match file.pq_gap_limit {
                 None => crate::lean_pq::DEFAULT_GAP,
                 Some(n) if (1..=1_000).contains(&n) => n,
@@ -1058,6 +1063,9 @@ mod tests {
         let c = load("").unwrap();
         assert_eq!(c.pq_profile, zakura_pq_keys::PqProfile::HighVolume, "custody (unpruned) by default");
         assert_eq!(c.pq_gap_limit, 20);
+        assert!(!c.zakura_pq_shield_fees);
+        assert!(!load("zakura_pq_shield_fees = false").unwrap().zakura_pq_shield_fees);
+        assert!(load("zakura_pq_shield_fees = true").unwrap().zakura_pq_shield_fees);
         assert_eq!(load("pq_profile = \"regular\"").unwrap().pq_profile, zakura_pq_keys::PqProfile::Regular);
         assert_eq!(load("pq_gap_limit = 5").unwrap().pq_gap_limit, 5);
         assert!(load("pq_gap_limit = 0").is_err());

@@ -1201,9 +1201,16 @@ impl Work {
                 policy: wallet::default_policy(),
                 max_fee_zat,
             },
-            Work::PqSend { source, to, amount, min_conf, pick } => {
-                send::Job::PqSend { source, to, amount, min_conf, pick, coins: vec![], funding: vec![] }
-            }
+            Work::PqSend { source, to, amount, min_conf, pick } => send::Job::PqSend {
+                source,
+                to,
+                amount,
+                min_conf,
+                pick,
+                zakura_pq_shield_fees: false,
+                coins: vec![],
+                funding: vec![],
+            },
             Work::SweepSapling { max_notes, to } => send::Job::SweepSapling {
                 max_notes,
                 to: crate::wallet::decode_address(&network, &to)
@@ -1947,7 +1954,16 @@ async fn pq_coins(state: &Arc<AppState>, job: send::Job) -> Result<send::Job, Rp
         }
     }))
     .await?;
-    Ok(send::Job::PqSend { source, to, amount, min_conf, pick, coins, funding })
+    Ok(send::Job::PqSend {
+        source,
+        to,
+        amount,
+        min_conf,
+        pick,
+        coins,
+        funding,
+        zakura_pq_shield_fees: state.config.zakura_pq_shield_fees,
+    })
 }
 
 /// Broadcasts in a row the node must refuse for an unknown anchor, on separate

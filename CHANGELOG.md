@@ -6,6 +6,12 @@ Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The Valargroup fork now uses standard fees by default for PQ transparent
+  shielding. To keep the discount from the first fork tag, set
+  `zakura_pq_shield_fees = true` in `zipherd.toml` and restart zipherd.
+
 ## [0.6.5] - 2026-12-23
 
 ### Added
