@@ -1207,7 +1207,7 @@ impl Work {
                 amount,
                 min_conf,
                 pick,
-                zakura_pq_shield_fees: false,
+                pq_shield_fee_rule: zcash_primitives::transaction::fees::zip317::FeeRule::standard(),
                 coins: vec![],
                 funding: vec![],
             },
@@ -1962,7 +1962,7 @@ async fn pq_coins(state: &Arc<AppState>, job: send::Job) -> Result<send::Job, Rp
         pick,
         coins,
         funding,
-        zakura_pq_shield_fees: state.config.zakura_pq_shield_fees,
+        pq_shield_fee_rule: state.config.pq_shield_fee_rule.clone(),
     })
 }
 
