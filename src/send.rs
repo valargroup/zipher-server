@@ -146,6 +146,7 @@ pub enum Job {
         min_conf: u32,
         /// Which Bonsai coins it may take (all by default).
         pick: crate::lean_pq::PqPick,
+        zakura_pq_shield_fees: bool,
         coins: Vec<crate::lean_pq::CoinRef>,
         funding: Vec<Vec<u8>>,
     },

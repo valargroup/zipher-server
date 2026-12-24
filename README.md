@@ -699,10 +699,12 @@ paid, so keep your own address-to-customer records.
     input costs 10 logical actions (0.0005 ZEC at the standard rate), two cost
     20 (0.001 ZEC). Earlier builds, at 160 bytes per action for every input,
     charged 50 and 99.
-  - In the Valargroup fork, `zipherd_pqsend "bonsai" "shield" "max"` and
-    `z_shieldcoinbase` from a PQ transparent address to `ANY_ORCHARD` use
-    [Zakura v1.10.3 or later](https://github.com/zakura-core/zakura/pull/3068)
-    fee policy when sweeping at least two PQ transparent coins into the
+  - The Valargroup fork uses standard fees by default. To opt in to
+    [Zakura v1.10.3+ fees](https://github.com/zakura-core/zakura/pull/3068),
+    set `zakura_pq_shield_fees = true` at the top level of `zipherd.toml`
+    and restart zipherd. The discount applies to
+    `zipherd_pqsend "bonsai" "shield" "max"` and `z_shieldcoinbase` from a
+    PQ transparent address to `ANY_ORCHARD` when sweeping at least two PQ transparent coins into the
     wallet's own Ironwood pool. The wallet counts one action per 1,600
     combined PQ input bytes, rounded up, plus every Ironwood action. It
     pays 400 zatoshis per action. Other nodes may reject the lower fee.

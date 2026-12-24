@@ -1443,9 +1443,14 @@ pub(crate) fn selection_fee(network: &Network, target: BlockHeight, source: PqSo
 }
 
 /// Zakura v1.10.3+ halves the weight of PQ inputs when a batch leaves no
-/// transparent outputs. Only an internal sweep guarantees that shape here.
-fn payment_fee_rule(coins: &[CoinRef], to: &str, max: bool) -> zip317::FeeRule {
-    if to != "shield" || !max || coins.len() < 2 || !coins.iter().all(|c| matches!(c, CoinRef::Pq { .. })) {
+/// transparent outputs. Limit the opt-in policy to internal sweeps.
+fn payment_fee_rule(coins: &[CoinRef], to: &str, max: bool, zakura_pq_shield_fees: bool) -> zip317::FeeRule {
+    if !zakura_pq_shield_fees
+        || to != "shield"
+        || !max
+        || coins.len() < 2
+        || !coins.iter().all(|c| matches!(c, CoinRef::Pq { .. }))
+    {
         return zip317::FeeRule::standard();
     }
 
@@ -1502,7 +1507,7 @@ pub fn pay(
     to: &str,
     amount: Option<zcash_protocol::value::Zatoshis>,
 ) -> Result<(PqPayment, u64)> {
-    let (payment, record) = pay_signed(store, network, seed, account, source, coins, funding, to, amount)?;
+    let (payment, record) = pay_signed(store, network, seed, account, source, coins, funding, to, amount, false)?;
     commit(store, network, &record)?;
     Ok((payment, record.fee_zat))
 }
@@ -1521,6 +1526,7 @@ pub fn pay_signed(
     funding: &[Vec<u8>],
     to: &str,
     amount: Option<zcash_protocol::value::Zatoshis>,
+    zakura_pq_shield_fees: bool,
 ) -> Result<(PqPayment, PqRecord)> {
     use zcash_client_backend::pq_transparent::payment::{Change, Destination, PaymentAmount, SelectedCoin, propose};
     use zcash_primitives::transaction::Transaction;
@@ -1635,7 +1641,7 @@ pub fn pay_signed(
         }
         PqSource::Bonsai => None,
     };
-    let rule = payment_fee_rule(coins, to, amount.is_none());
+    let rule = payment_fee_rule(coins, to, amount.is_none(), zakura_pq_shield_fees);
     let amount = amount.map_or(PaymentAmount::Max, PaymentAmount::Exact);
     crate::net::check_default_expiry(&network, target).map_err(|e| anyhow!(e))?;
     let quoted = propose(&network, target, &selected, &destination, amount, change.as_ref(), &rule)
@@ -2611,25 +2617,31 @@ mod tests {
         let pq = CoinRef::Pq { txid: [0; 32], index: 0, key: 0 };
         let legacy = CoinRef::Legacy { txid: [1; 32], index: 0, addr: 0 };
         let batch = vec![pq.clone(); 37];
-        let fee = |coins: &[CoinRef], to, max, sizes: &[usize]| {
-            payment_fee_rule(coins, to, max)
+        let fee = |coins: &[CoinRef], to, max, sizes: &[usize], enabled| {
+            payment_fee_rule(coins, to, max, enabled)
                 .fee_required_with_pq(&NET, BlockHeight::from_u32(TIP + 1), [], sizes.iter().copied(), [], 0, 0, 0, 2)
                 .unwrap()
                 .into_u64()
         };
-        assert_eq!(fee(&batch, "shield", true, &[BONSAI_INPUT_BYTES; 37]), 74_000);
+        assert_eq!(fee(&batch, "shield", true, &[BONSAI_INPUT_BYTES; 37], false), 1_840_000);
+        assert_eq!(fee(&batch, "shield", true, &[BONSAI_INPUT_BYTES; 37], true), 74_000);
         let pair = &batch[..2];
-        assert_eq!(fee(pair, "shield", true, &[7_999, 8_001]), 4_800);
-        assert_eq!(fee(pair, "shield", true, &[7_999, 8_002]), 5_200);
-        assert_eq!(fee(&batch[..1], "shield", true, &[BONSAI_INPUT_BYTES]), 60_000);
-        assert_eq!(fee(pair, "shield", false, &[BONSAI_INPUT_BYTES; 2]), 110_000);
-        assert_eq!(fee(pair, "external", true, &[BONSAI_INPUT_BYTES; 2]), 110_000);
-        assert_eq!(payment_fee_rule(&[pq, legacy], "shield", true).marginal_fee().into_u64(), 5_000);
+        assert_eq!(fee(pair, "shield", true, &[7_999, 8_001], true), 4_800);
+        assert_eq!(fee(pair, "shield", true, &[7_999, 8_002], true), 5_200);
+        assert_eq!(fee(&batch[..1], "shield", true, &[BONSAI_INPUT_BYTES], true), 60_000);
+        assert_eq!(fee(pair, "shield", false, &[BONSAI_INPUT_BYTES; 2], true), 110_000);
+        assert_eq!(fee(pair, "external", true, &[BONSAI_INPUT_BYTES; 2], true), 110_000);
+        assert_eq!(payment_fee_rule(&[pq, legacy], "shield", true, true).marginal_fee().into_u64(), 5_000);
     }
 
     #[test]
     #[ignore = "builds an Ironwood proof, run with an optimized build"]
     fn internal_pq_sweep_records_the_signed_fee_and_shields_the_remainder() {
+        check_signed_sweep(false, 110_000);
+        check_signed_sweep(true, 4_800);
+    }
+
+    fn check_signed_sweep(enabled: bool, expected_fee: i64) {
         use zcash_primitives::transaction::Transaction;
         use zcash_protocol::consensus::BranchId;
 
@@ -2653,22 +2665,23 @@ mod tests {
         }
         s.replace_pq_utxos(&reported).unwrap();
         let coins = select(&s, &NET, 0, PqSource::Bonsai, 1, None, PqPick::default()).unwrap();
-        let (paid, fee) =
-            pay(&mut s, NET, &fixture_seed(), 0, PqSource::Bonsai, &coins, &raws, "shield", None).unwrap();
+        let (paid, record) =
+            pay_signed(&mut s, NET, &fixture_seed(), 0, PqSource::Bonsai, &coins, &raws, "shield", None, enabled)
+                .unwrap();
+        commit(&mut s, NET, &record).unwrap();
         let tx = Transaction::read(&paid.raw[..], BranchId::for_height(&NET, BlockHeight::from_u32(TIP + 1))).unwrap();
         let pq = tx.pq_parts().unwrap();
         assert_eq!(pq.inputs().len(), 2);
         assert!(pq.outputs().is_empty() && tx.transparent_bundle().is_none());
         let ironwood = tx.ironwood_bundle().unwrap();
         assert_eq!(ironwood.actions().len(), 2);
-        assert_eq!(fee, 4_800);
-        assert_eq!(i64::from(tx.v7_fields().unwrap().value_deltas.fee), -4_800);
-        assert_eq!(i64::from(*ironwood.value_balance()), -(200_000_001 - 4_800));
+        assert_eq!(i64::from(tx.v7_fields().unwrap().value_deltas.fee), -expected_fee);
+        assert_eq!(i64::from(*ironwood.value_balance()), -(200_000_001 - expected_fee));
         let recorded: u64 = s
             .conn
             .query_row("SELECT fee_zat FROM sent_txs WHERE txid = ?1", [&tx.txid().as_ref()[..]], |r| r.get(0))
             .unwrap();
-        assert_eq!(recorded, fee);
+        assert_eq!(recorded, expected_fee as u64);
     }
 
     /// The selection estimate counts Bonsai inputs as post-quantum bytes (800
