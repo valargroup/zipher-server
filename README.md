@@ -699,17 +699,24 @@ paid, so keep your own address-to-customer records.
     input costs 10 logical actions (0.0005 ZEC at the standard rate), two cost
     20 (0.001 ZEC). Earlier builds, at 160 bytes per action for every input,
     charged 50 and 99.
-  - The Valargroup fork uses standard fees by default. To opt in to
-    [Zakura v1.10.3+ fees](https://github.com/zakura-core/zakura/pull/3068),
-    set `zakura_pq_shield_fees = true` at the top level of `zipherd.toml`
-    and restart zipherd. The discount applies to
+  - The Valargroup fork uses standard fees by default. Two independent settings
+    apply to
     `zipherd_pqsend "bonsai" "shield" "max"` and `z_shieldcoinbase` from a
-    PQ transparent address to `ANY_ORCHARD` when sweeping at least two PQ transparent coins into the
-    wallet's own Ironwood pool. The wallet counts one action per 1,600
-    combined PQ input bytes, rounded up, plus every Ironwood action. It
-    pays 400 zatoshis per action. Other nodes may reject the lower fee.
-    Single inputs, fixed amounts and explicit recipient addresses keep the
-    standard fee.
+    PQ transparent address to `ANY_ORCHARD` when sweeping at least two PQ
+    transparent coins into the wallet's own Ironwood pool. Single inputs,
+    fixed amounts and explicit recipients keep the standard fee.
+
+    To use both [Zakura v1.10.3+ discounts](https://github.com/zakura-core/zakura/pull/3068),
+    put both lines at the top level of `zipherd.toml` and restart zipherd.
+    For just one discount, include only its line. Other nodes may reject lower fees.
+
+    ```toml
+    zakura_pq_shield_fees = true       # 1,600 combined PQ input bytes per action (default 800)
+    pq_shield_fee_per_action_zat = 400 # zatoshis per action, including Ironwood (default 5,000)
+    ```
+
+    When upgrading from the combined setting, add the second line to keep the
+    400-zatoshi rate. The first line alone now uses 5,000 zatoshis per action.
   - Key profile (`pq_profile`): `"custody"` (unpruned, the default) or
     `"regular"` (pruned). Custody keys allow 2^28 signatures each instead of
     2^21, which is what a server that signs often needs. Building one takes

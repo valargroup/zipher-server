@@ -1442,27 +1442,31 @@ pub(crate) fn selection_fee(network: &Network, target: BlockHeight, source: PqSo
     Ok(fee.into_u64())
 }
 
-/// Zakura v1.10.3+ halves the weight of PQ inputs when a batch leaves no
-/// transparent outputs. Limit the opt-in policy to internal sweeps.
-fn payment_fee_rule(coins: &[CoinRef], to: &str, max: bool, zakura_pq_shield_fees: bool) -> zip317::FeeRule {
-    if !zakura_pq_shield_fees
-        || to != "shield"
-        || !max
-        || coins.len() < 2
-        || !coins.iter().all(|c| matches!(c, CoinRef::Pq { .. }))
-    {
-        return zip317::FeeRule::standard();
-    }
+/// Resolve both settings at startup, before a wallet can queue a send.
+pub(crate) fn shield_fee_rule(discount_inputs: bool, rate: Option<u64>) -> Result<zip317::FeeRule> {
+    use zcash_protocol::value::Zatoshis;
 
-    // Common scales the input unit by five for PQ bytes. Doubling that unit
-    // charges one action per 1,600 aggregate bytes, leaving Ironwood unchanged.
-    zip317::FeeRule::non_standard(
-        zcash_protocol::value::Zatoshis::const_from_u64(400),
-        zip317::GRACE_ACTIONS,
-        2 * zip317::TRANSPARENT_INPUT_BYTES_PER_ACTION,
-        zip317::P2PKH_STANDARD_OUTPUT_SIZE,
-    )
-    .expect("both standard sizes are nonzero")
+    let marginal_fee = match rate {
+        None => zip317::MARGINAL_FEE,
+        Some(0) => bail!("pq_shield_fee_per_action_zat must be positive"),
+        Some(n) => Zatoshis::from_u64(n).map_err(|_| anyhow!("pq_shield_fee_per_action_zat is out of range"))?,
+    };
+    if !discount_inputs && marginal_fee == zip317::MARGINAL_FEE {
+        return Ok(zip317::FeeRule::standard());
+    }
+    // Common scales the transparent input unit by five for PQ inputs at NU8.
+    let input_bytes = zip317::TRANSPARENT_INPUT_BYTES_PER_ACTION * if discount_inputs { 2 } else { 1 };
+    zip317::FeeRule::non_standard(marginal_fee, zip317::GRACE_ACTIONS, input_bytes, zip317::P2PKH_STANDARD_OUTPUT_SIZE)
+        .ok_or_else(|| anyhow!("invalid PQ shielding fee parameters"))
+}
+
+/// Only an internal sweep guarantees that the batch leaves no transparent change.
+fn payment_fee_rule(coins: &[CoinRef], to: &str, max: bool, shield_rule: zip317::FeeRule) -> zip317::FeeRule {
+    if to == "shield" && max && coins.len() >= 2 && coins.iter().all(|c| matches!(c, CoinRef::Pq { .. })) {
+        shield_rule
+    } else {
+        zip317::FeeRule::standard()
+    }
 }
 
 /// The most coins of `source` one payment can spend under `max_tx_bytes`.
@@ -1507,7 +1511,8 @@ pub fn pay(
     to: &str,
     amount: Option<zcash_protocol::value::Zatoshis>,
 ) -> Result<(PqPayment, u64)> {
-    let (payment, record) = pay_signed(store, network, seed, account, source, coins, funding, to, amount, false)?;
+    let (payment, record) =
+        pay_signed(store, network, seed, account, source, coins, funding, to, amount, zip317::FeeRule::standard())?;
     commit(store, network, &record)?;
     Ok((payment, record.fee_zat))
 }
@@ -1526,7 +1531,7 @@ pub fn pay_signed(
     funding: &[Vec<u8>],
     to: &str,
     amount: Option<zcash_protocol::value::Zatoshis>,
-    zakura_pq_shield_fees: bool,
+    pq_shield_fee_rule: zip317::FeeRule,
 ) -> Result<(PqPayment, PqRecord)> {
     use zcash_client_backend::pq_transparent::payment::{Change, Destination, PaymentAmount, SelectedCoin, propose};
     use zcash_primitives::transaction::Transaction;
@@ -1641,7 +1646,7 @@ pub fn pay_signed(
         }
         PqSource::Bonsai => None,
     };
-    let rule = payment_fee_rule(coins, to, amount.is_none(), zakura_pq_shield_fees);
+    let rule = payment_fee_rule(coins, to, amount.is_none(), pq_shield_fee_rule);
     let amount = amount.map_or(PaymentAmount::Max, PaymentAmount::Exact);
     crate::net::check_default_expiry(&network, target).map_err(|e| anyhow!(e))?;
     let quoted = propose(&network, target, &selected, &destination, amount, change.as_ref(), &rule)
@@ -2617,31 +2622,42 @@ mod tests {
         let pq = CoinRef::Pq { txid: [0; 32], index: 0, key: 0 };
         let legacy = CoinRef::Legacy { txid: [1; 32], index: 0, addr: 0 };
         let batch = vec![pq.clone(); 37];
-        let fee = |coins: &[CoinRef], to, max, sizes: &[usize], enabled| {
-            payment_fee_rule(coins, to, max, enabled)
+        let fee = |coins: &[CoinRef], to, max, sizes: &[usize], rule| {
+            payment_fee_rule(coins, to, max, rule)
                 .fee_required_with_pq(&NET, BlockHeight::from_u32(TIP + 1), [], sizes.iter().copied(), [], 0, 0, 0, 2)
                 .unwrap()
                 .into_u64()
         };
-        assert_eq!(fee(&batch, "shield", true, &[BONSAI_INPUT_BYTES; 37], false), 1_840_000);
-        assert_eq!(fee(&batch, "shield", true, &[BONSAI_INPUT_BYTES; 37], true), 74_000);
+        for (discount_inputs, rate, expected) in [
+            (false, None, 1_840_000),
+            (true, None, 925_000),
+            (false, Some(400), 147_200),
+            (true, Some(400), 74_000),
+            (true, Some(750), 138_750),
+        ] {
+            let rule = shield_fee_rule(discount_inputs, rate).unwrap();
+            assert_eq!(fee(&batch, "shield", true, &[BONSAI_INPUT_BYTES; 37], rule), expected);
+        }
+        let both = shield_fee_rule(true, Some(400)).unwrap();
         let pair = &batch[..2];
-        assert_eq!(fee(pair, "shield", true, &[7_999, 8_001], true), 4_800);
-        assert_eq!(fee(pair, "shield", true, &[7_999, 8_002], true), 5_200);
-        assert_eq!(fee(&batch[..1], "shield", true, &[BONSAI_INPUT_BYTES], true), 60_000);
-        assert_eq!(fee(pair, "shield", false, &[BONSAI_INPUT_BYTES; 2], true), 110_000);
-        assert_eq!(fee(pair, "external", true, &[BONSAI_INPUT_BYTES; 2], true), 110_000);
-        assert_eq!(payment_fee_rule(&[pq, legacy], "shield", true, true).marginal_fee().into_u64(), 5_000);
+        assert_eq!(fee(pair, "shield", true, &[7_999, 8_001], both.clone()), 4_800);
+        assert_eq!(fee(pair, "shield", true, &[7_999, 8_002], both.clone()), 5_200);
+        assert_eq!(fee(&batch[..1], "shield", true, &[BONSAI_INPUT_BYTES], both.clone()), 60_000);
+        assert_eq!(fee(pair, "shield", false, &[BONSAI_INPUT_BYTES; 2], both.clone()), 110_000);
+        assert_eq!(fee(pair, "external", true, &[BONSAI_INPUT_BYTES; 2], both.clone()), 110_000);
+        assert_eq!(payment_fee_rule(&[pq, legacy], "shield", true, both).marginal_fee().into_u64(), 5_000);
     }
 
     #[test]
     #[ignore = "builds an Ironwood proof, run with an optimized build"]
     fn internal_pq_sweep_records_the_signed_fee_and_shields_the_remainder() {
-        check_signed_sweep(false, 110_000);
-        check_signed_sweep(true, 4_800);
+        check_signed_sweep(shield_fee_rule(false, None).unwrap(), 110_000);
+        check_signed_sweep(shield_fee_rule(true, None).unwrap(), 60_000);
+        check_signed_sweep(shield_fee_rule(false, Some(400)).unwrap(), 8_800);
+        check_signed_sweep(shield_fee_rule(true, Some(400)).unwrap(), 4_800);
     }
 
-    fn check_signed_sweep(enabled: bool, expected_fee: i64) {
+    fn check_signed_sweep(rule: zip317::FeeRule, expected_fee: i64) {
         use zcash_primitives::transaction::Transaction;
         use zcash_protocol::consensus::BranchId;
 
@@ -2666,8 +2682,7 @@ mod tests {
         s.replace_pq_utxos(&reported).unwrap();
         let coins = select(&s, &NET, 0, PqSource::Bonsai, 1, None, PqPick::default()).unwrap();
         let (paid, record) =
-            pay_signed(&mut s, NET, &fixture_seed(), 0, PqSource::Bonsai, &coins, &raws, "shield", None, enabled)
-                .unwrap();
+            pay_signed(&mut s, NET, &fixture_seed(), 0, PqSource::Bonsai, &coins, &raws, "shield", None, rule).unwrap();
         commit(&mut s, NET, &record).unwrap();
         let tx = Transaction::read(&paid.raw[..], BranchId::for_height(&NET, BlockHeight::from_u32(TIP + 1))).unwrap();
         let pq = tx.pq_parts().unwrap();
